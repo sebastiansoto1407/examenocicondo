@@ -61,7 +61,8 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:${{ github.sha }}
       - name: Resumen de publicación
-        run: echo "Imagen publicada: ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:${GITHUB_SHA}" >> "${GITHUB_STEP_SUMMARY}"
+        run: |
+          echo "Imagen publicada: ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:${GITHUB_SHA}" >> "${GITHUB_STEP_SUMMARY}"
 
   deploy:
     name: Actualizar VM de Oracle Cloud
