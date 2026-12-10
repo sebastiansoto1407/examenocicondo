@@ -1,0 +1,114 @@
+name: Probar, publicar y desplegar en OCI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Probar React y Docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener código
+        uses: actions/checkout@v4
+      - name: Instalar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Instalar dependencias
+        run: npm ci --prefix frontend --no-audit --no-fund
+      - name: Ejecutar prueba automática
+        run: npm test --prefix frontend
+      - name: Compilar React
+        run: npm run build --prefix frontend
+      - name: Validar Docker Compose
+        run: docker compose config --quiet
+      - name: Construir imagen Docker
+        run: docker build -t examen-oci-react:test ./frontend
+
+  publish:
+    name: Publicar en Docker Hub
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener código
+        uses: actions/checkout@v4
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Preparar emulación ARM
+        uses: docker/setup-qemu-action@v3
+      - name: Preparar Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Construir y publicar imagen
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:${{ github.sha }}
+      - name: Resumen de publicación
+        run: echo "Imagen publicada: ${{ secrets.DOCKERHUB_USERNAME }}/examen-oci-react:${GITHUB_SHA}" >> "${GITHUB_STEP_SUMMARY}"
+
+  deploy:
+    name: Actualizar VM de Oracle Cloud
+    needs: publish
+    runs-on: ubuntu-latest
+    concurrency:
+      group: oci-production
+      cancel-in-progress: false
+    env:
+      OCI_HOST: ${{ secrets.OCI_HOST }}
+      OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - name: Obtener código
+        uses: actions/checkout@v4
+      - name: Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$OCI_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H -T 15 "$OCI_HOST" >> ~/.ssh/known_hosts
+      - name: Copiar Docker Compose a OCI
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes ubuntu@"$OCI_HOST" 'cloud-init status --wait >/dev/null && mkdir -p ~/examen-oci'
+          scp -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes compose.prod.yaml ubuntu@"$OCI_HOST":~/examen-oci/compose.prod.yaml
+      - name: Descargar imagen y desplegar
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes ubuntu@"$OCI_HOST" "DOCKERHUB_USERNAME='$DOCKERHUB_USERNAME' IMAGE_TAG='$GITHUB_SHA' bash -se" <<'REMOTE'
+          cd ~/examen-oci
+          printf 'DOCKERHUB_USERNAME=%s\nIMAGE_TAG=%s\n' "$DOCKERHUB_USERNAME" "$IMAGE_TAG" > .env
+          sudo iptables -C INPUT -p tcp --dport 8081 -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 1 -p tcp --dport 8081 -j ACCEPT
+          sudo netfilter-persistent save
+          sudo docker compose -f compose.prod.yaml config --quiet
+          sudo docker compose -f compose.prod.yaml pull
+          sudo docker compose -f compose.prod.yaml up -d --remove-orphans
+          REMOTE
+      - name: Comprobar IP y página pública
+        run: |
+          for intento in {1..12}; do
+            if curl -fsS --max-time 10 "http://$OCI_HOST:8081/health" | grep -q '^ok$'; then
+              break
+            fi
+            sleep 5
+          done
+          curl -fsS --max-time 10 "http://$OCI_HOST:8081/health" | grep -q '^ok$'
+          echo "### Despliegue correcto" >> "$GITHUB_STEP_SUMMARY"
+          echo "- IP pública: $OCI_HOST" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Página: http://$OCI_HOST:8081/" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Imagen: $DOCKERHUB_USERNAME/examen-oci-react:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

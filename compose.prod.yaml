@@ -1,0 +1,6 @@
+services:
+  web:
+    image: ${DOCKERHUB_USERNAME}/examen-oci-react:${IMAGE_TAG:-latest}
+    ports:
+      - "8081:80"
+    restart: unless-stopped
