@@ -16,7 +16,7 @@ La página local está en http://127.0.0.1:8080 y la comprobación de salud en h
 
 ## Parte 2: infraestructura OCI
 
-Se reutiliza la VM `portafoliocloud-ubuntu-2404` de la práctica de referencia para evitar alterar su aplicación. Terraform administra únicamente la regla de entrada TCP 8081 en el NSG existente. No crea ni borra la VM anterior.
+Se reutiliza la VM `ubuntu-web-estatica` de la práctica anterior para conservar su página en el puerto 80. Terraform administra únicamente la regla de entrada TCP 8081 en el NSG existente. No crea ni borra la VM anterior. Esta VM `VM.Standard.E2.2` puede consumir créditos de OCI mientras esté encendida.
 
 ```powershell
 cd infra
